@@ -1,0 +1,37 @@
+#ph-ext-toolbar {
+  position: fixed;
+  z-index: 2147483646;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 13px;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.18);
+  border-radius: 8px;
+  background: #fff;
+  color: #111;
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  align-items: center;
+}
+
+#ph-ext-toolbar button {
+  cursor: pointer;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: #f8fafc;
+}
+
+#ph-ext-toolbar button:hover {
+  background: #e2e8f0;
+}
+
+#ph-ext-toolbar [data-a='close'] {
+  padding: 6px 10px;
+  font-weight: bold;
+}
+
+mark.ph-ext-highlight {
+  background-color: #fef08a;
+  padding: 0 1px;
+  border-radius: 2px;
+}

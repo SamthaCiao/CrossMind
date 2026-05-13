@@ -1,0 +1,55 @@
+body {
+  width: 360px;
+  max-height: 480px;
+  margin: 0;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.ph-pop-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid #e2e8f0;
+  font-weight: 600;
+}
+
+.ph-pop-link {
+  font-size: 12px;
+  color: #2563eb;
+  text-decoration: none;
+}
+
+.ph-pop-list {
+  max-height: 400px;
+  overflow: auto;
+  padding: 8px 0;
+}
+
+.ph-pop-tip {
+  margin: 0;
+  padding: 8px 12px 12px;
+  font-size: 11px;
+  color: #64748b;
+  line-height: 1.4;
+  border-top: 1px solid #e2e8f0;
+}
+
+.ph-pop-item {
+  padding: 8px 12px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.ph-pop-item q {
+  display: block;
+  margin: 4px 0;
+  color: #334155;
+  font-size: 12px;
+}
+
+.ph-pop-meta {
+  font-size: 11px;
+  color: #64748b;
+}

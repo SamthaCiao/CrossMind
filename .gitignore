@@ -1,0 +1,35 @@
+# 密钥与本地环境（切勿提交）
+.env
+.env.local
+.env.*.local
+
+# 日志
+*.log
+logs/
+
+# 本仓库内用于接收扩展导出的 json（选项里「选择」此 export 目录）；不要把个人笔记提交到 Git
+export/*.json
+export/**/*.json
+
+# 操作系统
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+
+# 编辑器 / IDE
+.idea/
+*.swp
+*.swo
+*~
+
+# 若日后加 Node 脚本或打包工具
+node_modules/
+dist/
+build/
+*.tgz
+
+# 本地打的扩展包（若手动 zip）
+*.crx
+*.pem

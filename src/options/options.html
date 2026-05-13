@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>帖文勾画 — 选项</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="wrap">
+      <h1>帖文勾画</h1>
+
+      <section>
+        <h2>本机 JSON 目录</h2>
+        <p class="muted">一个网页 URL，对应一个 json 文件（同 URL 反复保存会覆盖该文件）。</p>
+        <div class="row">
+          <button type="button" id="pick-dir">选择目录…</button>
+          <button type="button" id="clear-dir" class="secondary">清除绑定</button>
+        </div>
+        <p class="status-line" id="dirStatus">未绑定目录。</p>
+      </section>
+
+      <section>
+        <h2>上下文段落数</h2>
+        <label>选区前后各几个兄弟块（0–5，默认 1）</label>
+        <input type="number" id="contextParagraphs" min="0" max="5" step="1" />
+      </section>
+
+      <section>
+        <h2>打标（OpenAI 兼容 <code>/chat/completions</code>）</h2>
+        <label for="llmProvider">服务商</label>
+        <select id="llmProvider"></select>
+        <p class="hint" id="providerHint"></p>
+
+        <label>API Base URL（选「自定义」时必填）</label>
+        <input type="text" id="aiBaseUrl" placeholder="https://api.xxx.com/v1" autocomplete="off" />
+
+        <label>API Key</label>
+        <input type="password" id="aiApiKey" placeholder="" autocomplete="off" />
+
+        <label>模型名</label>
+        <input type="text" id="aiModel" placeholder="留空用预设" autocomplete="off" />
+
+        <label class="inline">
+          <input type="checkbox" id="autoAiTagsOnSave" checked />
+          保存高亮时自动生成标签
+        </label>
+      </section>
+
+      <p class="status" id="status"></p>
+      <button type="button" id="save">保存选项</button>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>
