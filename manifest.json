@@ -1,16 +1,16 @@
 {
   "manifest_version": 3,
-  "name": "帖文勾画",
-  "version": "0.3.12",
+  "name": "CrossMind",
+  "version": "0.3.14",
   "description": "网页划词高亮、段落上下文、LLM 打标；IndexedDB 真源，可选本机按网页 URL 一个 json 镜像",
-  "permissions": ["storage", "activeTab", "scripting", "offscreen"],
+  "permissions": ["storage", "activeTab", "scripting", "windows"],
   "host_permissions": ["https://*/*", "http://*/*"],
   "background": {
     "service_worker": "src/background.js",
     "type": "module"
   },
   "action": {
-    "default_title": "帖文勾画",
+    "default_title": "CrossMind",
     "default_popup": "src/popup/popup.html",
     "default_icon": {
       "16": "icons/icon16.png",

@@ -1,3 +1,7 @@
+/**
+ * 普通扩展页上下文：对 showDirectoryPicker 得到的 DirectoryHandle 调用 getFileHandle。
+ * Chrome Offscreen 文档内会抛「current context」类错误，故不用 offscreen 写盘。
+ */
 import { getSetting } from '../utils/storage.js';
 import { mainSiteHostForFilename } from '../utils/page-json.js';
 import { canonicalPageUrl } from '../utils/url.js';

@@ -16,8 +16,8 @@ const MSG = {
   DELETE_HIGHLIGHT: 'DELETE_HIGHLIGHT',
 };
 
-const OFFSCREEN_WRITE = 'PH_WRITE_PAGE_JSON';
-const OFFSCREEN_READ = 'PH_READ_EXPORT_FOR_URL';
+const FS_BRIDGE_WRITE = 'PH_WRITE_PAGE_JSON';
+const FS_BRIDGE_READ = 'PH_READ_EXPORT_FOR_URL';
 
 /** 同一 URL 多次保存/删除合并为一次落盘，避免阻塞用户操作 */
 const mirrorTimers = new Map();
@@ -29,7 +29,7 @@ function scheduleLocalJsonMirror(pageUrl) {
   if (prev) clearTimeout(prev);
   const t = setTimeout(() => {
     mirrorTimers.delete(pageUrl);
-    mirrorPageJsonToLocalDir(pageUrl).catch((e) => console.warn('[帖文勾画] 本机 json 写入', e));
+    mirrorPageJsonToLocalDir(pageUrl).catch((e) => console.warn('[CrossMind] 本机 json 写入', e));
   }, MIRROR_DEBOUNCE_MS);
   mirrorTimers.set(pageUrl, t);
 }
@@ -169,42 +169,57 @@ async function regeneratePageTagsForUrl(pageUrl) {
       });
     }
   } catch (e) {
-    console.warn('[帖文勾画] 整页标签生成失败', e);
+    console.warn('[CrossMind] 整页标签生成失败', e);
   }
 }
 
-async function ensureOffscreenWriter() {
-  if (!chrome.offscreen?.createDocument) return;
-  const path = 'src/offscreen/offscreen.html';
-  let has = false;
-  if (chrome.runtime.getContexts) {
-    try {
-      const ctx = await chrome.runtime.getContexts({
-        contextTypes: ['OFFSCREEN_DOCUMENT'],
-      });
-      has =
-        Array.isArray(ctx) &&
-        ctx.some((c) => String(c.documentUrl || '').includes('offscreen.html'));
-    } catch {
-      has = false;
-    }
-  }
-  if (has) return;
+/** File System Access 的 getFileHandle 等在 Offscreen 文档内不可用；用最小化弹窗承载普通扩展页做读写桥接 */
+let fsBridgeWindowId = null;
+let fsBridgeOpening = null;
+
+async function ensureFsBridgeWindow() {
   try {
-    await chrome.offscreen.createDocument({
-      url: path,
-      reasons: ['DOM_SCRAPING'],
-      justification: '在 Offscreen 文档中使用 File System Access API，将高亮 JSON 写入用户授权的本机目录',
-    });
-  } catch (e) {
-    const msg = String(e?.message || e);
-    if (!msg.includes('Only a single offscreen')) throw e;
+    if (fsBridgeWindowId != null) {
+      await chrome.windows.get(fsBridgeWindowId);
+      return;
+    }
+  } catch {
+    fsBridgeWindowId = null;
   }
+  if (!fsBridgeOpening) {
+    const url = chrome.runtime.getURL('src/fs-bridge/fs-bridge.html');
+    fsBridgeOpening = (async () => {
+      let win;
+      try {
+        win = await chrome.windows.create({
+          url,
+          type: 'popup',
+          focused: false,
+          state: 'minimized',
+        });
+      } catch {
+        win = await chrome.windows.create({
+          url,
+          type: 'popup',
+          width: 1,
+          height: 1,
+          left: 0,
+          top: 0,
+          focused: false,
+        });
+      }
+      fsBridgeWindowId = win.id;
+      await new Promise((r) => setTimeout(r, 280));
+    })().finally(() => {
+      fsBridgeOpening = null;
+    });
+  }
+  await fsBridgeOpening;
 }
 
-function sendOffscreenWrite(payload) {
+function sendFsBridgeWrite(payload) {
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type: OFFSCREEN_WRITE, payload }, (res) => {
+    chrome.runtime.sendMessage({ type: FS_BRIDGE_WRITE, payload }, (res) => {
       if (chrome.runtime.lastError) {
         resolve({ ok: false, error: chrome.runtime.lastError.message });
         return;
@@ -214,10 +229,10 @@ function sendOffscreenWrite(payload) {
   });
 }
 
-async function sendOffscreenWriteWithRetry(payload) {
+async function sendFsBridgeWriteWithRetry(payload) {
   let last = null;
   for (let i = 0; i < 6; i++) {
-    last = await sendOffscreenWrite(payload);
+    last = await sendFsBridgeWrite(payload);
     if (last?.ok) return last;
     const err = String(last?.error || '');
     if (!err.includes('Receiving end') && !err.includes('Could not establish connection')) {
@@ -228,9 +243,9 @@ async function sendOffscreenWriteWithRetry(payload) {
   return last;
 }
 
-function sendOffscreenRead(payload) {
+function sendFsBridgeRead(payload) {
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type: OFFSCREEN_READ, ...payload }, (res) => {
+    chrome.runtime.sendMessage({ type: FS_BRIDGE_READ, ...payload }, (res) => {
       if (chrome.runtime.lastError) {
         resolve({ ok: false, error: chrome.runtime.lastError.message });
         return;
@@ -240,10 +255,10 @@ function sendOffscreenRead(payload) {
   });
 }
 
-async function sendOffscreenReadWithRetry(payload) {
+async function sendFsBridgeReadWithRetry(payload) {
   let last = null;
   for (let i = 0; i < 6; i++) {
-    last = await sendOffscreenRead(payload);
+    last = await sendFsBridgeRead(payload);
     if (last?.ok) return last;
     const err = String(last?.error || '');
     if (!err.includes('Receiving end') && !err.includes('Could not establish connection')) {
@@ -300,14 +315,14 @@ async function readExportDocCached(canonicalUrl) {
   if (hit && now - hit.t < 12000) {
     return hit.doc;
   }
-  await ensureOffscreenWriter();
-  const res = await sendOffscreenReadWithRetry({ canonicalUrl });
+  await ensureFsBridgeWindow();
+  const res = await sendFsBridgeReadWithRetry({ canonicalUrl });
   const doc = res?.ok ? res.doc || null : null;
   exportReadCache.set(canonicalUrl, { t: now, doc });
   return doc;
 }
 
-/** IndexedDB 为主；export 补充 id。IndexedDB 非空时限制合并频率，减轻 Offscreen 扫盘与后台压力 */
+/** IndexedDB 为主；export 补充 id。IndexedDB 非空时限制合并频率，减轻桥接页扫盘与后台压力 */
 const exportMergeThrottle = new Map();
 
 async function mergeHighlightsFromExport(canonicalUrl, idbList) {
@@ -422,7 +437,7 @@ async function loadHighlightsForPageUrl(url) {
 async function mirrorPageJsonToLocalDir(pageUrl) {
   const { localJsonMirrorEnabled } = await chrome.storage.local.get('localJsonMirrorEnabled');
   if (!localJsonMirrorEnabled || !pageUrl) {
-    console.info('[帖文勾画] 跳过写盘：未开启目录镜像或 URL 为空');
+    console.info('[CrossMind] 跳过写盘：未开启目录镜像或 URL 为空');
     return;
   }
   const key = canonicalPageUrl(pageUrl);
@@ -432,19 +447,19 @@ async function mirrorPageJsonToLocalDir(pageUrl) {
   const text = JSON.stringify(doc, null, 2);
   const fileName = fileNameForPageDoc(doc);
 
-  // MV3 Service Worker 内禁止对 DirectoryHandle 调用 getFileHandle，必须在 Offscreen 里写盘
-  await ensureOffscreenWriter();
-  const res = await sendOffscreenWriteWithRetry({ fileName, text });
+  // MV3 Service Worker 内不可用目录句柄写盘；由隐藏桥接扩展页（非 Offscreen）执行
+  await ensureFsBridgeWindow();
+  const res = await sendFsBridgeWriteWithRetry({ fileName, text });
   if (res?.ok) {
-    console.info('[帖文勾画] 已写入', fileName, `(${list.length} 条高亮)`);
+    console.info('[CrossMind] 已写入', fileName, `(${list.length} 条高亮)`);
     exportReadCache.delete(key);
   } else {
-    console.warn('[帖文勾画] 本机 JSON 同步失败', res?.error);
+    console.warn('[CrossMind] 本机 JSON 同步失败', res?.error);
   }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type === OFFSCREEN_WRITE || message?.type === OFFSCREEN_READ) {
+  if (message?.type === FS_BRIDGE_WRITE || message?.type === FS_BRIDGE_READ) {
     return;
   }
   (async () => {
@@ -553,7 +568,7 @@ async function dedupeAllStoredHighlights() {
 chrome.runtime.onInstalled.addListener((d) => {
   if (d.reason === 'install' || d.reason === 'update') {
     dedupeAllStoredHighlights().catch((e) =>
-      console.warn('[帖文勾画] 全库去重失败', e)
+      console.warn('[CrossMind] 全库去重失败', e)
     );
   }
 });
