@@ -4,6 +4,7 @@ import {
   getAllHighlights,
   deleteHighlight,
   getHighlightById,
+  getSetting,
 } from './utils/storage.js';
 import { resolveOpenAiCompatibleConfig } from './utils/llm.js';
 import { buildPageJsonDocument, fileNameForPageDoc } from './utils/page-json.js';
@@ -16,8 +17,10 @@ const MSG = {
   DELETE_HIGHLIGHT: 'DELETE_HIGHLIGHT',
 };
 
-const FS_BRIDGE_WRITE = 'PH_WRITE_PAGE_JSON';
-const FS_BRIDGE_READ = 'PH_READ_EXPORT_FOR_URL';
+const PH_WRITE_OFFSCREEN = 'PH_WRITE_OFFSCREEN';
+const PH_READ_OFFSCREEN = 'PH_READ_OFFSCREEN';
+const PH_WRITE_BRIDGE = 'PH_WRITE_BRIDGE';
+const PH_READ_BRIDGE = 'PH_READ_BRIDGE';
 
 /** 同一 URL 多次保存/删除合并为一次落盘，避免阻塞用户操作 */
 const mirrorTimers = new Map();
@@ -173,11 +176,73 @@ async function regeneratePageTagsForUrl(pageUrl) {
   }
 }
 
-/** File System Access 的 getFileHandle 等在 Offscreen 文档内不可用；用最小化弹窗承载普通扩展页做读写桥接 */
+/** 优先在 Offscreen 中读写；若环境拒绝 FileSystemHandle（常见），再回退到最小化桥接窗 */
+async function ensureOffscreenWriter() {
+  if (!chrome.offscreen?.createDocument) return;
+  const path = 'src/offscreen/offscreen.html';
+  let has = false;
+  if (chrome.runtime.getContexts) {
+    try {
+      const ctx = await chrome.runtime.getContexts({
+        contextTypes: ['OFFSCREEN_DOCUMENT'],
+      });
+      has =
+        Array.isArray(ctx) &&
+        ctx.some((c) => String(c.documentUrl || '').includes('offscreen.html'));
+    } catch {
+      has = false;
+    }
+  }
+  if (has) return;
+  try {
+    await chrome.offscreen.createDocument({
+      url: path,
+      reasons: ['DOM_SCRAPING'],
+      justification:
+        '在 Offscreen 文档中尝试使用 File System Access API 将高亮 JSON 写入用户授权目录；失败时由桥接扩展页接管',
+    });
+  } catch (e) {
+    const msg = String(e?.message || e);
+    if (!msg.includes('Only a single offscreen')) throw e;
+  }
+}
 let fsBridgeWindowId = null;
-let fsBridgeOpening = null;
+/** 并发下必须用「单例 Promise」避免多个 chrome.windows.create */
+let fsBridgeOpeningPromise = null;
+const SESSION_FS_BRIDGE_WIN = 'fsBridgeWindowId';
+
+async function findExistingFsBridgeWindowId() {
+  const needle = 'fs-bridge/fs-bridge.html';
+  try {
+    const wins = await chrome.windows.getAll({ populate: true });
+    for (const w of wins) {
+      for (const t of w.tabs || []) {
+        if (String(t.url || '').includes(needle)) return w.id;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
 
 async function ensureFsBridgeWindow() {
+  let sid = null;
+  try {
+    if (chrome.storage?.session?.get) {
+      const o = await chrome.storage.session.get(SESSION_FS_BRIDGE_WIN);
+      sid = o[SESSION_FS_BRIDGE_WIN] ?? null;
+    }
+  } catch (_) {}
+  if (sid != null) {
+    try {
+      await chrome.windows.get(sid);
+      fsBridgeWindowId = sid;
+      return;
+    } catch {
+      try {
+        await chrome.storage.session.remove(SESSION_FS_BRIDGE_WIN);
+      } catch (_) {}
+    }
+  }
   try {
     if (fsBridgeWindowId != null) {
       await chrome.windows.get(fsBridgeWindowId);
@@ -186,9 +251,18 @@ async function ensureFsBridgeWindow() {
   } catch {
     fsBridgeWindowId = null;
   }
-  if (!fsBridgeOpening) {
-    const url = chrome.runtime.getURL('src/fs-bridge/fs-bridge.html');
-    fsBridgeOpening = (async () => {
+
+  const reuse = await findExistingFsBridgeWindowId();
+  if (reuse != null) {
+    fsBridgeWindowId = reuse;
+    await chrome.storage.session.set({ [SESSION_FS_BRIDGE_WIN]: reuse }).catch(() => {});
+    return;
+  }
+
+  fsBridgeOpeningPromise =
+    fsBridgeOpeningPromise ||
+    (async () => {
+      const url = chrome.runtime.getURL('src/fs-bridge/fs-bridge.html');
       let win;
       try {
         win = await chrome.windows.create({
@@ -209,17 +283,17 @@ async function ensureFsBridgeWindow() {
         });
       }
       fsBridgeWindowId = win.id;
+      await chrome.storage.session.set({ [SESSION_FS_BRIDGE_WIN]: win.id }).catch(() => {});
       await new Promise((r) => setTimeout(r, 280));
     })().finally(() => {
-      fsBridgeOpening = null;
+      fsBridgeOpeningPromise = null;
     });
-  }
-  await fsBridgeOpening;
+  await fsBridgeOpeningPromise;
 }
 
-function sendFsBridgeWrite(payload) {
+function sendMirrorMessage(message) {
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type: FS_BRIDGE_WRITE, payload }, (res) => {
+    chrome.runtime.sendMessage(message, (res) => {
       if (chrome.runtime.lastError) {
         resolve({ ok: false, error: chrome.runtime.lastError.message });
         return;
@@ -229,10 +303,10 @@ function sendFsBridgeWrite(payload) {
   });
 }
 
-async function sendFsBridgeWriteWithRetry(payload) {
+async function sendMirrorWriteWithRetry(type, payload) {
   let last = null;
   for (let i = 0; i < 6; i++) {
-    last = await sendFsBridgeWrite(payload);
+    last = await sendMirrorMessage({ type, payload });
     if (last?.ok) return last;
     const err = String(last?.error || '');
     if (!err.includes('Receiving end') && !err.includes('Could not establish connection')) {
@@ -243,22 +317,10 @@ async function sendFsBridgeWriteWithRetry(payload) {
   return last;
 }
 
-function sendFsBridgeRead(payload) {
-  return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type: FS_BRIDGE_READ, ...payload }, (res) => {
-      if (chrome.runtime.lastError) {
-        resolve({ ok: false, error: chrome.runtime.lastError.message });
-        return;
-      }
-      resolve(res);
-    });
-  });
-}
-
-async function sendFsBridgeReadWithRetry(payload) {
+async function sendMirrorReadWithRetry(type, canonicalUrl) {
   let last = null;
   for (let i = 0; i < 6; i++) {
-    last = await sendFsBridgeRead(payload);
+    last = await sendMirrorMessage({ type, canonicalUrl });
     if (last?.ok) return last;
     const err = String(last?.error || '');
     if (!err.includes('Receiving end') && !err.includes('Could not establish connection')) {
@@ -267,6 +329,54 @@ async function sendFsBridgeReadWithRetry(payload) {
     await new Promise((r) => setTimeout(r, 80 + i * 40));
   }
   return last;
+}
+
+function isFsAccessContextError(err) {
+  const s = String(err || '');
+  return (
+    s.includes('getFileHandle') ||
+    s.includes('not allowed') ||
+    s.includes('current context') ||
+    s.includes('user agent')
+  );
+}
+
+async function dispatchMirrorWrite(fileName, text) {
+  let { mirrorDiskWriteBackend } = await chrome.storage.local.get('mirrorDiskWriteBackend');
+  if (mirrorDiskWriteBackend !== 'bridge') {
+    await ensureOffscreenWriter();
+    const res = await sendMirrorWriteWithRetry(PH_WRITE_OFFSCREEN, { fileName, text });
+    if (res?.ok) {
+      await chrome.storage.local.set({ mirrorDiskWriteBackend: 'offscreen' });
+      return res;
+    }
+    if (isFsAccessContextError(res?.error)) {
+      await chrome.storage.local.set({ mirrorDiskWriteBackend: 'bridge' });
+    } else {
+      return res;
+    }
+  }
+  await ensureFsBridgeWindow();
+  return sendMirrorWriteWithRetry(PH_WRITE_BRIDGE, { fileName, text });
+}
+
+async function dispatchMirrorRead(canonicalUrl) {
+  let { mirrorDiskWriteBackend } = await chrome.storage.local.get('mirrorDiskWriteBackend');
+  if (mirrorDiskWriteBackend !== 'bridge') {
+    await ensureOffscreenWriter();
+    const res = await sendMirrorReadWithRetry(PH_READ_OFFSCREEN, canonicalUrl);
+    if (res?.ok) {
+      await chrome.storage.local.set({ mirrorDiskWriteBackend: 'offscreen' });
+      return res;
+    }
+    if (isFsAccessContextError(res?.error)) {
+      await chrome.storage.local.set({ mirrorDiskWriteBackend: 'bridge' });
+    } else {
+      return res;
+    }
+  }
+  await ensureFsBridgeWindow();
+  return sendMirrorReadWithRetry(PH_READ_BRIDGE, canonicalUrl);
 }
 
 /** 避免同一页短时间重复扫目录 */
@@ -310,13 +420,14 @@ function recordsFromExportDoc(doc) {
 }
 
 async function readExportDocCached(canonicalUrl) {
+  const dirHandle = await getSetting('localJsonDir');
+  if (!dirHandle) return null;
   const now = Date.now();
   const hit = exportReadCache.get(canonicalUrl);
   if (hit && now - hit.t < 12000) {
     return hit.doc;
   }
-  await ensureFsBridgeWindow();
-  const res = await sendFsBridgeReadWithRetry({ canonicalUrl });
+  const res = await dispatchMirrorRead(canonicalUrl);
   const doc = res?.ok ? res.doc || null : null;
   exportReadCache.set(canonicalUrl, { t: now, doc });
   return doc;
@@ -440,6 +551,11 @@ async function mirrorPageJsonToLocalDir(pageUrl) {
     console.info('[CrossMind] 跳过写盘：未开启目录镜像或 URL 为空');
     return;
   }
+  const dirHandle = await getSetting('localJsonDir');
+  if (!dirHandle) {
+    console.info('[CrossMind] 跳过写盘：未绑定 export 目录');
+    return;
+  }
   const key = canonicalPageUrl(pageUrl);
   await dedupeStoredHighlightsForUrl(key);
   const list = await loadHighlightsForPageUrl(key);
@@ -447,9 +563,7 @@ async function mirrorPageJsonToLocalDir(pageUrl) {
   const text = JSON.stringify(doc, null, 2);
   const fileName = fileNameForPageDoc(doc);
 
-  // MV3 Service Worker 内不可用目录句柄写盘；由隐藏桥接扩展页（非 Offscreen）执行
-  await ensureFsBridgeWindow();
-  const res = await sendFsBridgeWriteWithRetry({ fileName, text });
+  const res = await dispatchMirrorWrite(fileName, text);
   if (res?.ok) {
     console.info('[CrossMind] 已写入', fileName, `(${list.length} 条高亮)`);
     exportReadCache.delete(key);
@@ -459,7 +573,12 @@ async function mirrorPageJsonToLocalDir(pageUrl) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type === FS_BRIDGE_WRITE || message?.type === FS_BRIDGE_READ) {
+  if (
+    message?.type === PH_WRITE_OFFSCREEN ||
+    message?.type === PH_READ_OFFSCREEN ||
+    message?.type === PH_WRITE_BRIDGE ||
+    message?.type === PH_READ_BRIDGE
+  ) {
     return;
   }
   (async () => {
@@ -566,6 +685,15 @@ async function dedupeAllStoredHighlights() {
 }
 
 chrome.runtime.onInstalled.addListener((d) => {
+  (async () => {
+    await chrome.storage.local.remove(['jsonMirrorExportMode']);
+    if (d.reason === 'install') {
+      const url = new URL(chrome.runtime.getURL('src/options/options.html'));
+      url.searchParams.set('install', '1');
+      await chrome.tabs.create({ url: url.href, active: true });
+    }
+  })();
+
   if (d.reason === 'install' || d.reason === 'update') {
     dedupeAllStoredHighlights().catch((e) =>
       console.warn('[CrossMind] 全库去重失败', e)

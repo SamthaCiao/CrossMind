@@ -1,0 +1,22 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "CrossMind: 打开仓库提示",
+      "type": "shell",
+      "command": "echo [CrossMind] 请在 Chrome 扩展选项中绑定本仓库 export 目录；安装扩展后会自动打开选项页。",
+      "windows": {
+        "command": "echo [CrossMind] 请在 Chrome 扩展选项中绑定本仓库 export 目录；安装扩展后会自动打开选项页。"
+      },
+      "problemMatcher": [],
+      "runOptions": {
+        "runOn": "folderOpen"
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared",
+        "showReuseMessage": false
+      }
+    }
+  ]
+}

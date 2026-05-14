@@ -9,9 +9,17 @@
     <main class="wrap">
       <h1>CrossMind</h1>
 
+      <div id="installBanner" class="install-banner" hidden>
+        <p>
+          <strong>首次安装</strong>：请点下方按钮，在本仓库中选中 <code>export</code> 文件夹，完成<strong>一次</strong>授权（Chrome
+          不允许扩展在未授权时直接写入磁盘路径，无法在安装瞬间静默绑定）。
+        </p>
+        <button type="button" id="install-pick" class="primary">选择本仓库的 export…</button>
+      </div>
+
       <section>
-        <h2>本机 JSON 目录</h2>
-        <p class="muted">一个网页 URL，对应一个 json 文件（同 URL 反复保存会覆盖该文件）。</p>
+        <h2>本机 export 目录</h2>
+        <p class="muted">一个网页 URL 对应一个 json；同 URL 反复保存会覆盖该文件。镜像写入优先走 Offscreen，若环境拒绝则自动用最小化桥接小窗。</p>
         <div class="row">
           <button type="button" id="pick-dir">选择目录…</button>
           <button type="button" id="clear-dir" class="secondary">清除绑定</button>

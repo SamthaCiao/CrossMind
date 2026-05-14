@@ -1,13 +1,12 @@
 /**
- * 普通扩展页上下文：对 showDirectoryPicker 得到的 DirectoryHandle 调用 getFileHandle。
- * Chrome Offscreen 文档内会抛「current context」类错误，故不用 offscreen 写盘。
+ * 桥接扩展页：当 Offscreen 内 FileSystemHandle 被拒绝时，在本页执行 getFileHandle / 扫目录。
  */
 import { getSetting } from '../utils/storage.js';
 import { mainSiteHostForFilename } from '../utils/page-json.js';
 import { canonicalPageUrl } from '../utils/url.js';
 
-const TYPE_WRITE = 'PH_WRITE_PAGE_JSON';
-const TYPE_READ = 'PH_READ_EXPORT_FOR_URL';
+const TYPE_WRITE = 'PH_WRITE_BRIDGE';
+const TYPE_READ = 'PH_READ_BRIDGE';
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const t = message?.type;

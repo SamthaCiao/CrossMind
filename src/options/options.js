@@ -44,13 +44,12 @@ async function refreshDirStatus() {
     return;
   }
   if (h && localJsonMirrorEnabled) {
-    el.textContent = '已绑定目录。';
+    el.textContent = '已绑定 export 目录；保存时会镜像 json（Offscreen 优先，必要时最小化桥接窗）。';
   } else {
-    el.textContent = '未绑定目录。';
+    el.textContent = '未绑定目录；保存不会写入本机 json。';
   }
 }
 
-/** 在用户选定目录后立即试写，避免「选了只读/无权限」到保存时才发现 */
 async function verifyDirectoryWritable(dir) {
   const probe = '.ph-ext-write-probe.txt';
   const fh = await dir.getFileHandle(probe, { create: true });
@@ -60,7 +59,46 @@ async function verifyDirectoryWritable(dir) {
   await dir.removeEntry(probe);
 }
 
+async function bindExportDirectory(statusEl) {
+  if (statusEl) statusEl.textContent = '';
+  try {
+    const dir = await window.showDirectoryPicker({
+      mode: 'readwrite',
+      id: 'ph-highlight-json-root',
+    });
+    await verifyDirectoryWritable(dir);
+    await putSetting('localJsonDir', dir);
+    await chrome.storage.local.set({ localJsonMirrorEnabled: true });
+    await chrome.storage.local.remove(['mirrorDiskWriteBackend', 'jsonMirrorExportMode']);
+    const ban = document.getElementById('installBanner');
+    if (ban) ban.hidden = true;
+    if (statusEl) statusEl.textContent = '目录已绑定。';
+    return true;
+  } catch (e) {
+    if (e?.name === 'AbortError') return false;
+    if (statusEl) statusEl.textContent = e?.message || String(e);
+    return false;
+  } finally {
+    await refreshDirStatus();
+  }
+}
+
+function setupInstallBanner() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('install') === '1') {
+    document.getElementById('installBanner').hidden = false;
+    const clean = chrome.runtime.getURL('src/options/options.html');
+    history.replaceState({}, '', clean);
+  }
+  document.getElementById('install-pick')?.addEventListener('click', async () => {
+    const ok = await bindExportDirectory(document.getElementById('status'));
+    if (ok) document.getElementById('installBanner').hidden = true;
+  });
+}
+
 async function load() {
+  await chrome.storage.local.remove(['jsonMirrorExportMode']);
+  setupInstallBanner();
   fillProviderSelect();
   const data = await chrome.storage.local.get(KEYS);
   document.getElementById('contextParagraphs').value =
@@ -98,27 +136,13 @@ document.getElementById('save').addEventListener('click', async () => {
 });
 
 document.getElementById('pick-dir').addEventListener('click', async () => {
-  const status = document.getElementById('status');
-  status.textContent = '';
-  try {
-    const dir = await window.showDirectoryPicker({
-      mode: 'readwrite',
-      id: 'ph-highlight-json-root',
-    });
-    await verifyDirectoryWritable(dir);
-    await putSetting('localJsonDir', dir);
-    await chrome.storage.local.set({ localJsonMirrorEnabled: true });
-    status.textContent = '目录已绑定。';
-  } catch (e) {
-    if (e?.name === 'AbortError') return;
-    status.textContent = e?.message || String(e);
-  }
-  await refreshDirStatus();
+  await bindExportDirectory(document.getElementById('status'));
 });
 
 document.getElementById('clear-dir').addEventListener('click', async () => {
   await deleteSetting('localJsonDir');
   await chrome.storage.local.set({ localJsonMirrorEnabled: false });
+  await chrome.storage.local.remove(['mirrorDiskWriteBackend']);
   document.getElementById('status').textContent = '已清除。';
   await refreshDirStatus();
 });
